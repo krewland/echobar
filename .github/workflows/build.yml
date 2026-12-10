@@ -1,0 +1,25 @@
+name: Build EchoBar
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Show tools
+        run: swift --version && sw_vers
+      - name: Build app and disk image
+        run: ./Packaging/make-dmg.sh
+      - name: Publish to the private "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/EchoBar.dmg --title "EchoBar (latest build)" --notes "Built from ${GITHUB_SHA::7}."
