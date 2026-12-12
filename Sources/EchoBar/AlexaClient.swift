@@ -173,7 +173,9 @@ final class AlexaClient {
                 ?? (data["mainArt"] as? [String: Any])?["url"] as? String
             let transport = data["transport"] as? [String: Any] ?? [:]
             let provider = (data["provider"] as? [String: Any])?["providerName"] as? String
+            let volume = (data["volume"] as? [String: Any])?["volume"] as? Int
             let playing = NowPlaying(
+                volume: volume,
                 state: data["playerState"] as? String,
                 title: info["title"] as? String,
                 line1: info["subText1"] as? String,
@@ -194,10 +196,29 @@ final class AlexaClient {
 
     // MARK: Changing things
 
-    func mediaCommand(_ command: String, device: EchoDevice) async throws {
-        try await send("POST", "api/np/command",
-                       query: ["deviceSerialNumber": device.id, "deviceType": device.type],
-                       json: ["type": command])
+    func mediaCommand(_ command: String, device: EchoDevice, customerID: String?, extra: [String: Any] = [:]) async throws {
+        var body: [String: Any] = ["type": command, "contentFocusClientId": NSNull()]
+        for (key, value) in extra { body[key] = value }
+        do {
+            try await send("POST", "api/np/command",
+                           query: ["deviceSerialNumber": device.id, "deviceType": device.type],
+                           json: body)
+            PlayLog.add("\(command) on \(device.name): done")
+        } catch AlexaError.http(let code, _, let detail) where code == 404 || code == 400 {
+            // Some speakers have no player route (Amazon says "No routes found").
+            // Do the same thing the way an Alexa routine would.
+            PlayLog.add("\(command) on \(device.name): player said \(code) \(detail); using a routine step instead")
+            switch command {
+            case "PauseCommand":
+                try await run([Step(type: "Alexa.DeviceControls.Stop", device: device, extra: [
+                    "devices": [["deviceSerialNumber": device.id, "deviceType": device.type]],
+                ])], customerID: customerID)
+            case "PlayCommand": try await run([Self.textStep(device, "resume")], customerID: customerID)
+            case "NextCommand": try await run([Self.textStep(device, "next")], customerID: customerID)
+            case "PreviousCommand": try await run([Self.textStep(device, "previous")], customerID: customerID)
+            default: throw AlexaError.http(code, "api/np/command", detail)
+            }
+        }
     }
 
     struct Step {

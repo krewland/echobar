@@ -12,6 +12,7 @@ struct EchoDevice: Identifiable, Hashable {
 }
 
 struct NowPlaying: Equatable {
+    var volume: Int? = nil
     var state: String?
     var title: String?
     var line1: String?
@@ -169,15 +170,18 @@ final class EchoStore: ObservableObject {
     func refreshState() async {
         guard phase == .ready, let any = speakers.first(where: { $0.online }) ?? speakers.first else { return }
         do {
-            let fresh = try await withSession { try await $0.volumes() }
+            var fresh = try await withSession { try await $0.volumes() }
+            let sessions = try await withSession { try await $0.nowPlaying(anyDevice: any) }
+            // A speaker that's playing reports its volume with the song; that one is current.
+            for (serial, np) in sessions {
+                if let level = np.volume, speakers.contains(where: { $0.id == serial }) { fresh[serial] = level }
+            }
             let now = Date()
             var merged = volumes
             for (serial, level) in fresh where (holdVolumeUntil[serial] ?? .distantPast) < now {
                 merged[serial] = level
             }
             if merged != volumes { volumes = merged }
-
-            let sessions = try await withSession { try await $0.nowPlaying(anyDevice: any) }
             if sessions != playing { playing = sessions }
             if message?.hasPrefix("Couldn't refresh") == true { message = nil }
         } catch AlexaError.signedOut {
@@ -228,7 +232,28 @@ final class EchoStore: ObservableObject {
         }
         let steps = targets.map { AlexaClient.volumeStep($0, level) }
         PlayLog.add("volume \(level) on " + targets.map(\.name).joined(separator: ", "))
-        perform { try await $0.run(steps, customerID: self.saved?.customerID) }
+        let customerID = saved?.customerID
+        let playingNow = targets.filter { playing[$0.id]?.isPlaying == true }
+        perform { client in
+            do {
+                try await client.run(steps, customerID: customerID)
+                // A speaker that's playing also takes the level from its player, which
+                // some Echos follow when the routine step alone doesn't move them.
+                for target in playingNow {
+                    try? await client.mediaCommand("VolumeLevelCommand", device: target, customerID: customerID,
+                                                   extra: ["volumeLevel": level])
+                }
+            } catch AlexaError.signedOut {
+                throw AlexaError.signedOut
+            } catch {
+                // Try the player's own volume control instead.
+                PlayLog.add("volume step failed (\(error.localizedDescription)); trying the player")
+                for target in targets {
+                    try await client.mediaCommand("VolumeLevelCommand", device: target, customerID: customerID,
+                                                  extra: ["volumeLevel": level])
+                }
+            }
+        }
     }
 
     func stepAllSpeakers(by delta: Int) {
@@ -260,7 +285,7 @@ final class EchoStore: ObservableObject {
            let speaker = speakers.first(where: { $0.id == member }) {
             target = speaker
         }
-        perform { try await $0.mediaCommand(command, device: target) }
+        perform { try await $0.mediaCommand(command, device: target, customerID: self.saved?.customerID) }
     }
 
     private var musicProviders: [AlexaClient.MusicProvider] = []
@@ -346,6 +371,7 @@ final class EchoStore: ObservableObject {
                 return
             }
             message = "Asking Alexa to play \"\(phrase)\" on \(target.name)…"
+            let before = nowPlaying(for: target)?.title
             do {
                 try await withSession {
                     try await $0.playMusic(phrase, provider: chosen, on: target, customerID: self.saved?.customerID)
@@ -362,11 +388,44 @@ final class EchoStore: ObservableObject {
                 }
                 target = speaker
             }
-            note("Alexa accepted \"\(phrase)\" from \(chosen.name) on \(target.name). If nothing plays, open ⋯ > Show play log.")
-            refreshSoon()
+            if target.isGroup {
+                await checkGroupStarted(target, phrase: phrase, provider: chosen, before: before)
+            } else {
+                note("Alexa accepted \"\(phrase)\" from \(chosen.name) on \(target.name). If nothing plays, open ⋯ > Show play log.")
+                refreshSoon()
+            }
         } catch {
             PlayLog.add("couldn't play: \(error.localizedDescription)")
             message = "Couldn't play that: \(error.localizedDescription)"
+        }
+    }
+
+    /// Amazon accepts music for a room even when the room doesn't start. If nothing new is
+    /// playing a few seconds later, ask a speaker in the room the way you would by voice.
+    private func checkGroupStarted(_ group: EchoDevice, phrase: String, provider: AlexaClient.MusicProvider, before: String?) async {
+        message = "Starting \"\(phrase)\" on \(group.name)…"
+        try? await Task.sleep(nanoseconds: 7_000_000_000)
+        await refreshState()
+        let after = nowPlaying(for: group)
+        if let after, after.isPlaying, after.title != before {
+            PlayLog.add("\(group.name) is playing \(after.title ?? "?")")
+            note("Playing on \(group.name) from \(provider.name).")
+            return
+        }
+        let members = speakerDevices(for: group)
+        guard let speaker = members.first(where: { $0.online }) ?? members.first else {
+            message = "None of the speakers in \(group.name) are on."
+            return
+        }
+        let words = "play \(phrase) from \(provider.name) on \(group.name)".lowercased()
+        PlayLog.add("\(group.name) didn't start; asking \(speaker.name): \"\(words)\"")
+        do {
+            try await withSession { try await $0.run([AlexaClient.textStep(speaker, words)], customerID: self.saved?.customerID) }
+            note("Asked \(speaker.name) to play it on \(group.name). If nothing plays, open ⋯ > Show play log.")
+            refreshSoon()
+        } catch {
+            PlayLog.add("couldn't ask \(speaker.name): \(error.localizedDescription)")
+            message = "Couldn't play on \(group.name): \(error.localizedDescription)"
         }
     }
 
