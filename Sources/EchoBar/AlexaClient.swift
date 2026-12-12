@@ -206,12 +206,14 @@ final class AlexaClient {
         let extra: [String: Any]
     }
 
-    private func basePayload(_ device: EchoDevice, customerID: String?) -> [String: Any] {
+    /// Volume and typed commands use your account's id, as in EchoBar 1.4, where volume worked.
+    /// Music uses the speaker owner's id, the way the Alexa app does.
+    private func basePayload(_ device: EchoDevice, customerID: String?, useOwner: Bool = false) -> [String: Any] {
         [
             "deviceType": device.type,
             "deviceSerialNumber": device.id,
             "locale": country.locale,
-            "customerId": device.ownerCustomerID ?? customerID ?? "",
+            "customerId": (useOwner ? device.ownerCustomerID : nil) ?? customerID ?? device.ownerCustomerID ?? "",
         ]
     }
 
@@ -293,7 +295,7 @@ final class AlexaClient {
 
     /// Plays a search on a speaker or group, the way the Alexa app's "Play music" routine step does.
     func playMusic(_ phrase: String, provider: MusicProvider, on device: EchoDevice, customerID: String?) async throws {
-        var payload = basePayload(device, customerID: customerID)
+        var payload = basePayload(device, customerID: customerID, useOwner: true)
         payload["searchPhrase"] = phrase
         payload["sanitizedSearchPhrase"] = phrase
         payload["musicProviderId"] = provider.id

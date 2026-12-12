@@ -227,6 +227,7 @@ final class EchoStore: ObservableObject {
             holdVolumeUntil[target.id] = hold
         }
         let steps = targets.map { AlexaClient.volumeStep($0, level) }
+        PlayLog.add("volume \(level) on " + targets.map(\.name).joined(separator: ", "))
         perform { try await $0.run(steps, customerID: self.saved?.customerID) }
     }
 
@@ -422,6 +423,7 @@ final class EchoStore: ObservableObject {
                 if message?.hasPrefix("Couldn't") == true { message = nil }
                 refreshSoon()
             } catch {
+                PlayLog.add("couldn't do that: \(error.localizedDescription)")
                 message = "Couldn't do that: \(error.localizedDescription)"
             }
         }
