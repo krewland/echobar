@@ -33,3 +33,10 @@ EchoBar uses the same private web endpoints as the Alexa app and the open-source
 ## Building it yourself
 
 On a Mac with Xcode installed, `./Packaging/make-dmg.sh` builds `dist/EchoBar.dmg`. Each push to `main` also builds it on GitHub and attaches it to the "latest" release.
+
+## Icons
+
+`Packaging/Icon` holds the EchoBar logo: `EchoBar.svg` (app icon) and `EchoBar-MenuBar.svg`
+(menu bar). `render-icons.py` turns them into the PNGs and `AppIcon.iconset` checked in
+beside them; the build turns the iconset into `AppIcon.icns`. The menu bar image is a
+template image, so macOS draws it black or white to match light and dark menu bars.

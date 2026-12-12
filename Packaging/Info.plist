@@ -5,6 +5,7 @@
     <key>CFBundleName</key><string>EchoBar</string>
     <key>CFBundleDisplayName</key><string>EchoBar</string>
     <key>CFBundleIdentifier</key><string>app.echobar.EchoBar</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleExecutable</key><string>EchoBar</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>

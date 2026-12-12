@@ -16,8 +16,27 @@ struct EchoBarApp: App {
             ContentView()
                 .environmentObject(store)
         } label: {
-            Image(systemName: store.anyPlaying ? "hifispeaker.2.fill" : "hifispeaker.2")
+            MenuBarIcon()
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// EchoBar's logo in the menu bar. It's a template image, so macOS draws it black or
+/// white to match the menu bar, the same as Apple's own menu bar icons.
+struct MenuBarIcon: View {
+    private static let image: NSImage? = {
+        guard let image = NSImage(named: "MenuBarIcon") else { return nil }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
+        return image
+    }()
+
+    var body: some View {
+        if let image = Self.image {
+            Image(nsImage: image)
+        } else {
+            Image(systemName: "hifispeaker.2")
+        }
     }
 }

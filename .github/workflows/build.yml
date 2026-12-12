@@ -19,6 +19,25 @@ jobs:
         env:
           BUILD_NUMBER: ${{ github.run_number }}
         run: ./Packaging/make-dmg.sh
+      - name: Screenshot the menu bar icon (light and dark)
+        continue-on-error: true
+        run: |
+          mkdir -p shots
+          open dist/EchoBar.app
+          sleep 8
+          screencapture -x shots/light.png || true
+          osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
+          sleep 4
+          screencapture -x shots/dark.png || true
+          pkill -x EchoBar || true
+          ls -l shots
+      - name: Keep the screenshots
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: menu-bar-screenshots
+          path: shots
+          retention-days: 3
       - name: Publish to the "latest" release
         env:
           GH_TOKEN: ${{ github.token }}
