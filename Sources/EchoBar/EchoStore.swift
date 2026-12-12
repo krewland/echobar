@@ -8,6 +8,7 @@ struct EchoDevice: Identifiable, Hashable {
     let members: [String]   // a speaker is its own only member
     let isGroup: Bool
     let online: Bool
+    var ownerCustomerID: String? = nil
 }
 
 struct NowPlaying: Equatable {
@@ -285,6 +286,7 @@ final class EchoStore: ObservableObject {
         do {
             if musicProviders.isEmpty {
                 musicProviders = try await withSession { try await $0.musicProviders() }
+                PlayLog.add("music services: " + musicProviders.map { "\($0.name) (\($0.id))\($0.isDefault ? " default" : "")" }.joined(separator: ", "))
             }
             var phrase = Self.cleaned(request)
             var target = picked
@@ -324,9 +326,10 @@ final class EchoStore: ObservableObject {
             try await withSession {
                 try await $0.playMusic(phrase, provider: chosen, on: target, customerID: self.saved?.customerID)
             }
-            note("Playing \"\(phrase)\" from \(chosen.name) on \(target.name).")
+            note("Alexa accepted \"\(phrase)\" from \(chosen.name) on \(target.name). If nothing plays, open ⋯ > Show play log.")
             refreshSoon()
         } catch {
+            PlayLog.add("couldn't play: \(error.localizedDescription)")
             message = "Couldn't play that: \(error.localizedDescription)"
         }
     }

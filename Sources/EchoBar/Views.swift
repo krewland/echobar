@@ -55,6 +55,7 @@ struct ContentView: View {
                 if store.phase == .ready || store.phase == .connecting {
                     Button("Sign out of Amazon") { store.signOut() }
                 }
+                Button("Show play log") { PlayLog.show() }
                 Button("Check for updates") { Task { await updater.check(quietly: false) } }
                 Divider()
                 Button("Quit EchoBar") { NSApplication.shared.terminate(nil) }

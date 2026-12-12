@@ -2,12 +2,14 @@ import Foundation
 
 enum AlexaError: LocalizedError {
     case signedOut
-    case http(Int, String)
+    case http(Int, String, String)
 
     var errorDescription: String? {
         switch self {
         case .signedOut: return "Amazon signed EchoBar out. Please sign in again."
-        case .http(let code, let path): return "Amazon answered \(code) for \(path)."
+        case .http(let code, let path, let body):
+            let detail = body.isEmpty ? "" : " (\(body))"
+            return "Amazon answered \(code) for \(path)\(detail)."
         }
     }
 }
@@ -78,7 +80,9 @@ final class AlexaClient {
         default:
             // Amazon sends people who are signed out to its sign-in page.
             if http.url?.path.contains("/ap/signin") == true { throw AlexaError.signedOut }
-            throw AlexaError.http(http.statusCode, path)
+            let body = String(decoding: data.prefix(160), as: UTF8.self)
+                .replacingOccurrences(of: "\n", with: " ")
+            throw AlexaError.http(http.statusCode, path, body)
         }
     }
 
@@ -138,7 +142,8 @@ final class AlexaClient {
                 type: type,
                 members: members.isEmpty ? [serial] : members,
                 isGroup: isGroup,
-                online: raw["online"] as? Bool ?? true))
+                online: raw["online"] as? Bool ?? true,
+                ownerCustomerID: raw["deviceOwnerCustomerId"] as? String))
         }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -206,7 +211,7 @@ final class AlexaClient {
             "deviceType": device.type,
             "deviceSerialNumber": device.id,
             "locale": country.locale,
-            "customerId": customerID ?? "",
+            "customerId": device.ownerCustomerID ?? customerID ?? "",
         ]
     }
 
@@ -295,22 +300,38 @@ final class AlexaClient {
 
         let type = "Alexa.Music.PlaySearchPhrase"
         var finalPayload: Any = payload
+        PlayLog.add("play \"\(phrase)\" with \(provider.name) (\(provider.id)) on \(device.name) [\(device.type)]")
         // Ask Amazon to check the search first, like the Alexa app does.
         let payloadJSON = String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "{}"
-        if let data = try? await send("POST", "api/behaviors/operation/validate",
-                                      json: ["type": type, "operationPayload": payloadJSON]),
-           let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            if let result = answer["result"] as? String, result != "VALID" {
-                throw MusicError.notFound("\"\(phrase)\" on \(provider.name)")
+        do {
+            let data = try await send("POST", "api/behaviors/operation/validate",
+                                      json: ["type": type, "operationPayload": payloadJSON])
+            PlayLog.add("validate answered: " + String(decoding: data.prefix(1500), as: UTF8.self))
+            if let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if let result = answer["result"] as? String, result != "VALID" {
+                    throw MusicError.notFound("\"\(phrase)\" on \(provider.name) (Amazon said \(result))")
+                }
+                if let checked = answer["operationPayload"] as? [String: Any] {
+                    finalPayload = checked
+                } else if let text = answer["operationPayload"] as? String,
+                          let checked = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
+                    finalPayload = checked
+                }
             }
-            if let checked = answer["operationPayload"] as? [String: Any] {
-                finalPayload = checked
-            } else if let text = answer["operationPayload"] as? String,
-                      let checked = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
-                finalPayload = checked
-            }
+        } catch let error as MusicError {
+            throw error
+        } catch AlexaError.signedOut {
+            throw AlexaError.signedOut
+        } catch {
+            PlayLog.add("validate failed, sending anyway: \(error.localizedDescription)")
         }
-        try await postSequence(Self.operationNode(type: type, payload: finalPayload))
+        do {
+            try await postSequence(Self.operationNode(type: type, payload: finalPayload))
+            PlayLog.add("Alexa accepted the request")
+        } catch {
+            PlayLog.add("Alexa refused the request: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     static func volumeStep(_ device: EchoDevice, _ level: Int) -> Step {
