@@ -3,10 +3,12 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var store: EchoStore
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            updateBanner
             switch store.phase {
             case .signedOut:
                 SignInView(error: nil)
@@ -53,13 +55,37 @@ struct ContentView: View {
                 if store.phase == .ready || store.phase == .connecting {
                     Button("Sign out of Amazon") { store.signOut() }
                 }
+                Button("Check for updates") { Task { await updater.check(quietly: false) } }
+                Divider()
                 Button("Quit EchoBar") { NSApplication.shared.terminate(nil) }
+                Text("EchoBar \(updater.currentVersion)")
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+        }
+    }
+
+    @ViewBuilder private var updateBanner: some View {
+        if let version = updater.availableVersion {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+                Text("EchoBar \(version) is ready").font(.callout)
+                Spacer()
+                Button(updater.busy ? "Updating…" : "Update now") { Task { await updater.install() } }
+                    .disabled(updater.busy)
+                    .controlSize(.small)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
+        }
+        if let status = updater.status {
+            Text(status)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -227,7 +253,7 @@ struct AskAlexaBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                TextField("Ask Alexa, e.g. play Arijit Singh", text: $text)
+                TextField("e.g. play Arijit Singh on Spotify", text: $text)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(send)
                 Button(action: send) { Image(systemName: "paperplane.fill") }
@@ -243,7 +269,9 @@ struct AskAlexaBar: View {
         }
     }
 
-    private var target: EchoDevice? { store.allDevices.first { $0.id == targetID } }
+    private var target: EchoDevice? {
+        store.allDevices.first { $0.id == targetID } ?? store.speakers.first ?? store.groups.first
+    }
 
     private func send() {
         guard let target else { return }

@@ -8,6 +8,7 @@ struct EchoBarApp: App {
     init() {
         // Menu bar only: no Dock icon, no main window.
         NSApplication.shared.setActivationPolicy(.accessory)
+        Updater.shared.start()
     }
 
     var body: some Scene {

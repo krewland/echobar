@@ -16,10 +16,12 @@ jobs:
       - name: Show tools
         run: swift --version && sw_vers
       - name: Build app and disk image
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
         run: ./Packaging/make-dmg.sh
-      - name: Publish to the private "latest" release
+      - name: Publish to the "latest" release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/EchoBar.dmg --title "EchoBar (latest build)" --notes "Built from ${GITHUB_SHA::7}."
+          gh release create latest dist/EchoBar.dmg dist/EchoBar.zip dist/version.json --title "EchoBar (latest build)" --notes "Built from ${GITHUB_SHA::7}."

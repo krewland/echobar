@@ -58,7 +58,7 @@ final class EchoStore: ObservableObject {
     var allDevices: [EchoDevice] { speakers + groups }
 
     init() {
-        if let saved = Keychain.load() {
+        if let saved = SessionFile.load() {
             self.saved = saved
             country = AmazonCountry.find(saved.countryID)
             Task { await connect() }
@@ -72,7 +72,7 @@ final class EchoStore: ObservableObject {
         message = nil
         do {
             let session = try await AmazonAuth.signIn(country: country, window: signInWindow)
-            Keychain.save(session)
+            SessionFile.save(session)
             saved = session
             await connect()
         } catch AuthError.cancelled {
@@ -84,7 +84,7 @@ final class EchoStore: ObservableObject {
 
     func signOut() {
         pollTask?.cancel()
-        Keychain.delete()
+        SessionFile.delete()
         saved = nil
         client = nil
         speakers = []
@@ -106,7 +106,7 @@ final class EchoStore: ObservableObject {
             if session.customerID == nil {
                 session.customerID = try? await client.customerID()
                 saved = session
-                Keychain.save(session)
+                SessionFile.save(session)
             }
             try await loadDevices()
             phase = .ready
@@ -261,23 +261,120 @@ final class EchoStore: ObservableObject {
         perform { try await $0.mediaCommand(command, device: target) }
     }
 
-    /// Sends typed words to Alexa, as if you'd said them to that speaker.
+    private var musicProviders: [AlexaClient.MusicProvider] = []
+
+    /// Sends typed words to Alexa. "play …" goes through Alexa's music search, so it plays on
+    /// the speaker or group you picked, with the service you name ("… on Spotify").
     func ask(_ text: String, on device: EchoDevice) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
-        var target = device
-        var command = words
-        if device.isGroup {
-            // A group can't hear, so ask its first speaker to play on the group.
-            guard let first = speakerDevices(for: device).first else { return }
-            target = first
-            let lower = words.lowercased()
-            if lower.hasPrefix("play ") && !lower.contains(" on ") {
-                command = "\(words) on \(device.name)"
-            }
+        let lower = words.lowercased()
+        if lower.hasPrefix("play ") {
+            let request = String(words.dropFirst(5))
+            Task { await play(request, on: device) }
+            return
         }
-        let step = AlexaClient.textStep(target, command)
+        // Anything else is sent as if you'd said it to the speaker (a group's first speaker).
+        guard let target = speakerDevices(for: device).first else { return }
+        let step = AlexaClient.textStep(target, Self.cleaned(words))
+        note("Sent to Alexa on \(target.name).")
         perform { try await $0.run([step], customerID: self.saved?.customerID) }
+    }
+
+    private func play(_ request: String, on picked: EchoDevice) async {
+        do {
+            if musicProviders.isEmpty {
+                musicProviders = try await withSession { try await $0.musicProviders() }
+            }
+            var phrase = Self.cleaned(request)
+            var target = picked
+            var provider: AlexaClient.MusicProvider?
+            var asked: String?
+
+            // Peel "on Spotify", "from living room" and the like off the end.
+            var changed = true
+            while changed {
+                changed = false
+                guard let split = Self.lastSeparator(in: phrase) else { break }
+                let tail = String(phrase[split.upperBound...])
+                let head = String(phrase[..<split.lowerBound])
+                guard !head.isEmpty else { break }
+                if provider == nil, asked == nil, Self.looksLikeService(tail) {
+                    asked = tail
+                    provider = musicProviders.first { Self.matches(service: tail, provider: $0) }
+                    phrase = head
+                    changed = true
+                } else if let device = allDevices.first(where: { Self.squash($0.name) == Self.squash(tail) }) {
+                    target = device
+                    phrase = head
+                    changed = true
+                }
+            }
+
+            if let asked, provider == nil {
+                let linked = musicProviders.map(\.name).joined(separator: ", ")
+                message = "\(asked.capitalized) isn't linked to your Alexa account. Linked: \(linked.isEmpty ? "none" : linked)."
+                return
+            }
+            guard let chosen = provider ?? musicProviders.first(where: \.isDefault) ?? musicProviders.first else {
+                message = "No music service is linked to your Alexa account."
+                return
+            }
+            message = "Asking Alexa to play \"\(phrase)\" on \(target.name)…"
+            try await withSession {
+                try await $0.playMusic(phrase, provider: chosen, on: target, customerID: self.saved?.customerID)
+            }
+            note("Playing \"\(phrase)\" from \(chosen.name) on \(target.name).")
+            refreshSoon()
+        } catch {
+            message = "Couldn't play that: \(error.localizedDescription)"
+        }
+    }
+
+    /// Shows a short note under the speakers, then clears it.
+    private func note(_ text: String) {
+        message = text
+        Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if self.message == text { self.message = nil }
+        }
+    }
+
+    private static func cleaned(_ text: String) -> String {
+        let kept = text.lowercased().unicodeScalars.map { scalar -> Character in
+            CharacterSet.punctuationCharacters.contains(scalar) && scalar != "'" ? " " : Character(scalar)
+        }
+        return String(kept).split(separator: " ").joined(separator: " ")
+    }
+
+    private static func squash(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+
+    private static func lastSeparator(in phrase: String) -> Range<String.Index>? {
+        [" on ", " from ", " using ", " via ", " in "]
+            .compactMap { phrase.range(of: $0, options: .backwards) }
+            .max { $0.lowerBound < $1.lowerBound }
+    }
+
+    private static let serviceWords = [
+        "amazon", "prime", "spotify", "apple", "saavn", "jio", "gaana", "youtube", "tunein",
+        "iheart", "deezer", "pandora", "audible", "wynk", "hungama", "soundcloud", "tidal",
+    ]
+
+    private static func looksLikeService(_ tail: String) -> Bool {
+        let key = squash(tail)
+        return serviceWords.contains { key.contains($0) }
+    }
+
+    private static func matches(service tail: String, provider: AlexaClient.MusicProvider) -> Bool {
+        let want = squash(tail).replacingOccurrences(of: "music", with: "")
+        let have = squash(provider.name).replacingOccurrences(of: "music", with: "")
+        guard !want.isEmpty, !have.isEmpty else { return false }
+        if have.contains(want) || want.contains(have) { return true }
+        // "prime" means Amazon Music; "saavn" means JioSaavn.
+        if want.contains("prime") && have.contains("amazon") { return true }
+        return false
     }
 
     private func perform(_ work: @escaping (AlexaClient) async throws -> Void) {

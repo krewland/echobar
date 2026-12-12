@@ -201,27 +201,39 @@ final class AlexaClient {
         let extra: [String: Any]
     }
 
+    private func basePayload(_ device: EchoDevice, customerID: String?) -> [String: Any] {
+        [
+            "deviceType": device.type,
+            "deviceSerialNumber": device.id,
+            "locale": country.locale,
+            "customerId": customerID ?? "",
+        ]
+    }
+
+    private static func operationNode(type: String, payload: Any) -> [String: Any] {
+        [
+            "@type": "com.amazon.alexa.behaviors.model.OpaquePayloadOperationNode",
+            "type": type,
+            "operationPayload": payload,
+        ]
+    }
+
     /// Runs Alexa actions (volume, typed commands) the way an Alexa routine would.
     func run(_ steps: [Step], customerID: String?) async throws {
         guard !steps.isEmpty else { return }
         let nodes: [[String: Any]] = steps.map { step in
-            var payload: [String: Any] = [
-                "deviceType": step.device.type,
-                "deviceSerialNumber": step.device.id,
-                "locale": country.locale,
-                "customerId": customerID ?? "",
-            ]
+            var payload = basePayload(step.device, customerID: customerID)
             for (key, value) in step.extra { payload[key] = value }
-            return [
-                "@type": "com.amazon.alexa.behaviors.model.OpaquePayloadOperationNode",
-                "type": step.type,
-                "operationPayload": payload,
-            ]
+            return Self.operationNode(type: step.type, payload: payload)
         }
         let start: [String: Any] = nodes.count == 1 ? nodes[0] : [
             "@type": "com.amazon.alexa.behaviors.model.ParallelNode",
             "nodesToExecute": nodes,
         ]
+        try await postSequence(start)
+    }
+
+    private func postSequence(_ start: [String: Any]) async throws {
         let sequence: [String: Any] = [
             "@type": "com.amazon.alexa.behaviors.model.Sequence",
             "startNode": start,
@@ -234,12 +246,79 @@ final class AlexaClient {
         ])
     }
 
+    // MARK: Music
+
+    struct MusicProvider: Equatable {
+        let id: String
+        let name: String
+        let isDefault: Bool
+    }
+
+    /// The music services linked to this Alexa account (Amazon Music, Spotify, JioSaavn…).
+    func musicProviders() async throws -> [MusicProvider] {
+        let data = try await send("GET", "api/behaviors/entities",
+                                  query: ["skillId": "amzn1.ask.1p.music"],
+                                  extraHeaders: ["Routines-Version": "3.0.264101"])
+        let object = try? JSONSerialization.jsonObject(with: data)
+        let list = (object as? [[String: Any]])
+            ?? ((object as? [String: Any])?["items"] as? [[String: Any]])
+            ?? []
+        var result: [MusicProvider] = []
+        for raw in list {
+            guard let id = raw["id"] as? String, !id.isEmpty,
+                  let name = raw["displayName"] as? String, !name.isEmpty
+            else { continue }
+            let supported = raw["supportedProperties"] as? [String] ?? []
+            guard supported.contains("Alexa.Music.PlaySearchPhrase") else { continue }
+            if let availability = raw["availability"] as? String, availability != "AVAILABLE" { continue }
+            let isDefault = (raw["providerData"] as? [String: Any])?["isDefaultMusicProvider"] as? Bool ?? false
+            result.append(MusicProvider(id: id, name: name, isDefault: isDefault))
+        }
+        return result
+    }
+
+    enum MusicError: LocalizedError {
+        case notFound(String)
+        var errorDescription: String? {
+            switch self {
+            case .notFound(let what): return "Alexa couldn't find \(what)."
+            }
+        }
+    }
+
+    /// Plays a search on a speaker or group, the way the Alexa app's "Play music" routine step does.
+    func playMusic(_ phrase: String, provider: MusicProvider, on device: EchoDevice, customerID: String?) async throws {
+        var payload = basePayload(device, customerID: customerID)
+        payload["searchPhrase"] = phrase
+        payload["sanitizedSearchPhrase"] = phrase
+        payload["musicProviderId"] = provider.id
+
+        let type = "Alexa.Music.PlaySearchPhrase"
+        var finalPayload: Any = payload
+        // Ask Amazon to check the search first, like the Alexa app does.
+        let payloadJSON = String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "{}"
+        if let data = try? await send("POST", "api/behaviors/operation/validate",
+                                      json: ["type": type, "operationPayload": payloadJSON]),
+           let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let result = answer["result"] as? String, result != "VALID" {
+                throw MusicError.notFound("\"\(phrase)\" on \(provider.name)")
+            }
+            if let checked = answer["operationPayload"] as? [String: Any] {
+                finalPayload = checked
+            } else if let text = answer["operationPayload"] as? String,
+                      let checked = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
+                finalPayload = checked
+            }
+        }
+        try await postSequence(Self.operationNode(type: type, payload: finalPayload))
+    }
+
     static func volumeStep(_ device: EchoDevice, _ level: Int) -> Step {
         Step(type: "Alexa.DeviceControls.Volume", device: device, extra: ["value": String(level)])
     }
 
     static func textStep(_ device: EchoDevice, _ text: String) -> Step {
         Step(type: "Alexa.TextCommand", device: device,
-             extra: ["skillId": "amzn1.ask.1p.tellalexa", "text": text])
+             extra: ["skillId": "amzn1.ask.1p.tellalexa", "text": text.lowercased()])
     }
 }
