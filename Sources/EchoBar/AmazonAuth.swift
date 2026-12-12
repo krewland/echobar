@@ -108,7 +108,10 @@ enum AmazonAuth {
     static func signInURL(country: AmazonCountry, serial: String, challenge: String) -> URL {
         var parts = URLComponents()
         parts.scheme = "https"
-        parts.host = country.retailHost
+        // Every Amazon account signs in on amazon.com for this kind of device sign-in, whatever
+        // its country; the country's own site answers "not a functioning page". Your country is
+        // picked up afterwards, when EchoBar asks for cookies for your Amazon site.
+        parts.host = "www.amazon.com"
         parts.path = "/ap/signin"
         let params: [(String, String)] = [
             ("openid.return_to", "https://www.amazon.com/ap/maplanding"),
@@ -121,7 +124,7 @@ enum AmazonAuth {
             ("openid.mode", "checkid_setup"),
             ("openid.ns.oa2", "http://www.amazon.com/ap/ext/oauth/2"),
             ("openid.oa2.client_id", "device:\(clientID(serial: serial))"),
-            ("language", "en-US"),
+            ("language", country.locale.replacingOccurrences(of: "-", with: "_")),
             ("openid.ns.pape", "http://specs.openid.net/extensions/pape/1.0"),
             ("openid.oa2.code_challenge", challenge),
             ("openid.oa2.scope", "device_auth_access"),
