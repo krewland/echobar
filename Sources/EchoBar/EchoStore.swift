@@ -267,20 +267,42 @@ final class EchoStore: ObservableObject {
     /// Sends typed words to Alexa. "play …" goes through Alexa's music search, so it plays on
     /// the speaker or group you picked, with the service you name ("… on Spotify").
     func ask(_ text: String, on device: EchoDevice) {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // People often start with "Alexa, …" out of habit.
+        if words.lowercased().hasPrefix("alexa") {
+            words = String(words.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.!:;"))
+        }
         guard !words.isEmpty else { return }
         let lower = words.lowercased()
+        let firstWord = lower.split(whereSeparator: { $0 == " " || $0 == "," }).first.map(String.init) ?? ""
+
         if lower.hasPrefix("play ") {
             let request = String(words.dropFirst(5))
             Task { await play(request, on: device) }
             return
         }
-        // Anything else is sent as if you'd said it to the speaker (a group's first speaker).
-        guard let target = speakerDevices(for: device).first else { return }
+        if !Self.commandWords.contains(firstWord) {
+            // A song, artist or playlist on its own: play it.
+            Task { await play(words, on: device) }
+            return
+        }
+        // Questions and commands go to one speaker, as if you'd said them to it.
+        let members = speakerDevices(for: device)
+        guard let target = members.first(where: { $0.online }) ?? members.first else { return }
+        PlayLog.add("text command \"\(Self.cleaned(words))\" to \(target.name)")
         let step = AlexaClient.textStep(target, Self.cleaned(words))
-        note("Sent to Alexa on \(target.name).")
+        note(device.isGroup ? "Sent to Alexa on \(target.name), in \(device.name)." : "Sent to Alexa on \(target.name).")
         perform { try await $0.run([step], customerID: self.saved?.customerID) }
     }
+
+    /// Words that start a question or a command rather than the name of something to play.
+    private static let commandWords: Set<String> = [
+        "what", "what's", "whats", "who", "who's", "when", "where", "why", "how", "is", "are",
+        "can", "could", "do", "does", "will", "set", "turn", "switch", "stop", "pause", "resume",
+        "next", "previous", "skip", "volume", "louder", "quieter", "mute", "unmute", "tell", "open",
+        "start", "add", "remind", "call", "cancel", "good", "thank", "thanks", "dim", "lock",
+        "unlock", "announce", "help", "weather", "time", "timer", "alarm", "wake", "sleep",
+    ]
 
     private func play(_ request: String, on picked: EchoDevice) async {
         do {
@@ -323,8 +345,21 @@ final class EchoStore: ObservableObject {
                 return
             }
             message = "Asking Alexa to play \"\(phrase)\" on \(target.name)…"
-            try await withSession {
-                try await $0.playMusic(phrase, provider: chosen, on: target, customerID: self.saved?.customerID)
+            do {
+                try await withSession {
+                    try await $0.playMusic(phrase, provider: chosen, on: target, customerID: self.saved?.customerID)
+                }
+            } catch AlexaError.signedOut {
+                throw AlexaError.signedOut
+            } catch where target.isGroup {
+                // If Amazon won't take the group, play on its first speaker that's on instead.
+                let members = speakerDevices(for: target)
+                guard let speaker = members.first(where: { $0.online }) ?? members.first else { throw error }
+                PlayLog.add("group refused (\(error.localizedDescription)); trying \(speaker.name)")
+                try await withSession {
+                    try await $0.playMusic(phrase, provider: chosen, on: speaker, customerID: self.saved?.customerID)
+                }
+                target = speaker
             }
             note("Alexa accepted \"\(phrase)\" from \(chosen.name) on \(target.name). If nothing plays, open ⋯ > Show play log.")
             refreshSoon()
@@ -338,7 +373,7 @@ final class EchoStore: ObservableObject {
     private func note(_ text: String) {
         message = text
         Task {
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
             if self.message == text { self.message = nil }
         }
     }

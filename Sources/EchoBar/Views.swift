@@ -254,7 +254,7 @@ struct AskAlexaBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                TextField("e.g. play Arijit Singh on Spotify", text: $text)
+                TextField("Song, artist or playlist, e.g. Power Trip on Spotify", text: $text)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(send)
                 Button(action: send) { Image(systemName: "paperplane.fill") }
